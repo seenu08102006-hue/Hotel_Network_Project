@@ -1,0 +1,399 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hotel Network</title>
+<style>
+  :root{--bg:#f4f6f8;--panel:#fff;--text:#17212b;--muted:#5d6b79;--line:#dde3e9;--accent:#1769aa;
+        --ok:#1a7f45;--bad:#c0392b;--serial:#d9480f;--cable:#7b8794}
+  @media (prefers-color-scheme:dark){:root{--bg:#10151b;--panel:#18202a;--text:#e7edf3;--muted:#9aa8b6;
+        --line:#2b3643;--accent:#5aa9e6;--ok:#4cc38a;--bad:#ff7b6b;--serial:#ff8c52;--cable:#8794a3}}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);font:14px/1.5 "Segoe UI",system-ui,sans-serif}
+  header{display:flex;gap:12px;align-items:baseline;padding:12px 16px;flex-wrap:wrap}
+  h1{font-size:19px;margin:0}
+  h2{font-size:15px;margin:0 0 8px}
+  h3{font-size:13px;margin:14px 0 4px}
+  .muted{color:var(--muted)}
+  main{display:grid;grid-template-columns:minmax(0,1fr) 360px;gap:12px;padding:0 16px 16px;align-items:start}
+  @media (max-width:1100px){main{grid-template-columns:minmax(0,1fr)}}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px}
+  svg{width:100%;height:auto;display:block;user-select:none}
+  select,input,button{font:inherit;color:var(--text);background:var(--panel);border:1px solid var(--line);
+        border-radius:6px;padding:6px 8px}
+  button{cursor:pointer}
+  button.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+  button:focus-visible,select:focus-visible,input:focus-visible,.node:focus-visible{outline:2px solid var(--accent)}
+  .row{display:flex;gap:8px;align-items:center;margin-bottom:8px}
+  .row label{width:44px;color:var(--muted)}
+  .row select{flex:1;min-width:0}
+  table{width:100%;border-collapse:collapse;font-size:12.5px}
+  td,th{text-align:left;padding:3px 6px 3px 0;border-bottom:1px solid var(--line);vertical-align:top}
+  th{color:var(--muted);font-weight:600}
+  pre{font:11.5px/1.45 Consolas,monospace;background:var(--bg);border-radius:6px;padding:8px;overflow:auto;
+      max-height:260px;margin:4px 0}
+  summary{cursor:pointer;margin-top:12px;font-weight:600;font-size:13px}
+  #result{font-weight:600;margin:8px 0 4px}
+  #steps{margin:0;padding-left:20px;font-size:12.5px}
+  #steps li{margin-bottom:3px}
+  #steps li.reply{color:var(--ok)}
+  #steps li.fail{color:var(--bad);font-weight:600}
+  .ok{color:var(--ok)} .bad{color:var(--bad)}
+  #packets{pointer-events:none}
+  .node{cursor:pointer}
+  .node text{fill:var(--text);font-size:15px;text-anchor:middle}
+  .node text.ip{fill:var(--muted);font-size:13px}
+  .node .halo{fill:transparent;stroke:transparent;stroke-width:3}
+  .node.selected .halo{stroke:var(--accent)}
+  .cable{stroke:var(--cable);stroke-width:2;fill:none}
+  .cable.serial{stroke:var(--serial);stroke-width:3.5}
+  .cable.down{stroke:var(--bad);stroke-dasharray:6 8;opacity:.55}
+  .cable.path{stroke:var(--accent);stroke-width:6}
+  .hit{stroke:transparent;stroke-width:14;fill:none;cursor:pointer}
+  .area{stroke-width:1.5;fill-opacity:.12;stroke-opacity:.6}
+  .area-label{font-size:14px;font-weight:600;fill:var(--text);text-anchor:middle}
+  .floor-label{font-size:17px;font-weight:600;fill:var(--muted);text-anchor:middle}
+  .node text.side{text-anchor:start;font-weight:600}
+</style>
+</head>
+<body>
+<header>
+  <h1>Hotel Network</h1>
+  <span class="muted" id="file">Loading the project file…</span>
+</header>
+<main>
+  <section class="card">
+    <svg id="map" role="img" aria-label="Network diagram"></svg>
+    <div class="muted">Click a device for its values. Click a cable to cut or repair it.
+      <button id="repair" hidden>Repair all cables</button></div>
+  </section>
+  <aside>
+    <section class="card">
+      <h2>Send a message (ping)</h2>
+      <div class="row"><label for="src">From</label><select id="src"></select></div>
+      <div class="row"><label for="dst">To</label><select id="dst"></select></div>
+      <button class="primary" id="send">Send message</button>
+      <div id="result" aria-live="polite"></div>
+      <ol id="steps"></ol>
+    </section>
+    <section class="card" id="details" style="margin-top:12px">
+      <h2>Device values</h2>
+      <p class="muted">Click a device on the diagram.</p>
+    </section>
+  </aside>
+</main>
+<script>
+const SVG = 'http://www.w3.org/2000/svg';
+const COLORS = {10:'#0891b2',20:'#7c3aed',30:'#a16207',40:'#c2410c',50:'#15803d',60:'#0f766e',
+                70:'#2563eb',80:'#a21caf',90:'#be123c'};
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '–').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+let net, byName = {}, selected = null, run = 0;
+const down = new Set();
+
+function el(tag, attrs, parent) {
+  const n = document.createElementNS(SVG, tag);
+  for (const k in attrs) n.setAttribute(k, attrs[k]);
+  if (parent) parent.appendChild(n);
+  return n;
+}
+async function api(path, body) {
+  const r = await fetch(path, body ? {method:'POST', headers:{'Content-Type':'application/json'},
+                                      body:JSON.stringify(body)} : undefined);
+  const data = await r.json();
+  if (!r.ok) throw new Error(data.error || r.statusText);
+  return data;
+}
+const label = d => d.kind === 'router' || d.kind === 'switch' ? d.hostname : d.name;
+
+function icon(g, kind) {
+  const s = {stroke:'var(--text)', 'stroke-width':1.6, fill:'var(--panel)'};
+  if (kind === 'router') {
+    el('circle', {r:25, ...s, fill:'#1769aa', stroke:'#fff'}, g);
+    el('path', {d:'M-13 0H13M0-13V13M-13 0l5-4m-5 4l5 4M13 0l-5-4m5 4l-5 4M0-13l-4 5m4-5l4 5M0 13l-4-5m4 5l4-5',
+                stroke:'#fff', 'stroke-width':2, fill:'none'}, g);
+  } else if (kind === 'switch') {
+    el('rect', {x:-30, y:-16, width:60, height:32, rx:5, ...s, fill:'#1a7f45', stroke:'#fff'}, g);
+    el('path', {d:'M-18-6H16l-6-4m6 4l-6 4M18 6H-16l6-4m-6 4l6 4', stroke:'#fff', 'stroke-width':2, fill:'none'}, g);
+  } else if (kind === 'pc') {
+    el('rect', {x:-19, y:-18, width:38, height:27, rx:3, ...s}, g);
+    el('path', {d:'M-6 9v7M6 9v7M-14 17H14', ...s}, g);
+  } else if (kind === 'printer') {
+    el('rect', {x:-12, y:-19, width:24, height:12, ...s}, g);
+    el('rect', {x:-20, y:-8, width:40, height:20, rx:3, ...s}, g);
+    el('rect', {x:-12, y:5, width:24, height:13, ...s}, g);
+  } else if (kind === 'server') {
+    el('rect', {x:-15, y:-22, width:30, height:44, rx:3, ...s}, g);
+    el('path', {d:'M-9-13H9M-9-4H9M-9 5H9', ...s}, g);
+  } else {
+    el('rect', {x:-20, y:2, width:40, height:13, rx:4, ...s}, g);
+    el('path', {d:'M-12-7q12-11 24 0M-6 -1q6-6 12 0', ...s, fill:'none'}, g);
+  }
+}
+
+function layout() {
+  // Floor-by-floor layout: router on top, its switch below, one column per VLAN.
+  const pos = {}, cols = [], floors = [];
+  const other = (l, n) => l.a === n ? l.b : l.a;
+  const neighbours = n => net.links.filter(l => l.a === n || l.b === n).map(l => byName[other(l, n)]);
+  const order = {pc:0, server:1, printer:2, ap:3};
+  const switches = net.devices.filter(d => d.kind === 'switch')
+    .map(sw => ({sw, router:neighbours(sw.name).find(d => d.kind === 'router')}))
+    .sort((a, b) => (a.router?.hostname || '').localeCompare(b.router?.hostname || ''));
+  let x = 16;
+  switches.forEach(({sw, router}) => {
+    const ends = neighbours(sw.name).filter(d => d.kind in order);
+    const vlans = [...new Set(ends.map(d => d.vlan))].sort((a, b) => a - b);
+    const start = x;
+    vlans.forEach(vlan => {
+      const members = ends.filter(d => d.vlan === vlan)
+        .sort((a, b) => order[a.kind] - order[b.kind] || a.name.localeCompare(b.name));
+      const cx = x + 66;
+      members.forEach((d, i) => pos[d.name] = {x:cx, y:390 + i * 94, rail:cx - 56});
+      cols.push({vlan, cx, rows:members.length});
+      x += 132;
+    });
+    const centre = (start + x) / 2;
+    pos[sw.name] = {x:centre, y:238};
+    if (router) pos[router.name] = {x:centre, y:100};
+    floors.push({centre, name:(router?.hostname || sw.hostname).split('-')[0]});
+    x += 34;
+  });
+  return {pos, cols, floors, width:x - 18};
+}
+
+function cablePath(l, pos) {
+  let a = byName[l.a], b = byName[l.b];
+  if (l.serial) {
+    const p = pos[a.name], q = pos[b.name];
+    const between = Object.values(byName).some(d => d.kind === 'router' &&
+      pos[d.name].x > Math.min(p.x, q.x) && pos[d.name].x < Math.max(p.x, q.x));
+    const d = between ? `M${p.x} ${p.y}C${p.x} -20 ${q.x} -20 ${q.x} ${q.y}` : `M${p.x} ${p.y}L${q.x} ${q.y}`;
+    return {d, hit:d, from:l.a};
+  }
+  if (a.kind !== 'switch') [a, b] = [b, a];
+  const s = pos[a.name], t = pos[b.name];
+  if (b.kind === 'router') {
+    const d = `M${s.x} ${s.y}L${t.x} ${t.y}`;
+    return {d, hit:d, from:a.name};
+  }
+  return {d:`M${s.x} ${s.y}V308H${t.rail}V${t.y}H${t.x}`, hit:`M${t.rail} ${t.y}H${t.x}`, from:a.name};
+}
+
+function draw() {
+  const map = $('map');
+  map.textContent = '';
+  byName = Object.fromEntries(net.devices.map(d => [d.name, d]));
+  const {pos, cols, floors, width} = layout();
+  const height = 390 + Math.max(...cols.map(c => c.rows)) * 94 + 24;
+  map.setAttribute('viewBox', `0 0 ${width} ${height}`);
+
+  for (const c of cols) {
+    const info = net.vlans[c.vlan], color = COLORS[c.vlan] || '#64748b';
+    el('rect', {x:c.cx - 63, y:322, width:126, height:c.rows * 94 + 28, rx:10, class:'area',
+                fill:color, stroke:color}, map);
+    el('text', {x:c.cx, y:342, class:'area-label'}, map).textContent = `${info.name} · ${c.vlan}`;
+  }
+  for (const f of floors)
+    el('text', {x:f.centre, y:height - 4, class:'floor-label'}, map).textContent =
+      ({'1F':'1st floor', '2F':'2nd floor', '3F':'3rd floor'})[f.name] || f.name;
+
+  const hits = [];
+  for (const l of net.links) {
+    const path = cablePath(l, pos);
+    el('path', {d:path.d, id:'cable' + l.id, 'data-from':path.from,
+                class:'cable' + (l.serial ? ' serial' : '') + (down.has(l.id) ? ' down' : '')}, map);
+    hits.push([l, path.hit]);
+  }
+  for (const [l, d] of hits) {
+    const hit = el('path', {d, class:'hit'}, map);
+    el('title', {}, hit).textContent =
+      `${label(byName[l.a])} ${l.a_port} — ${label(byName[l.b])} ${l.b_port}`;
+    hit.addEventListener('click', () => {
+      down.has(l.id) ? down.delete(l.id) : down.add(l.id);
+      clearRun(); draw(); if (selected) show(selected);
+    });
+  }
+
+  for (const d of net.devices) {
+    const p = pos[d.name];
+    if (!p) continue;
+    Object.assign(d, {px:p.x, py:p.y});
+    const g = el('g', {class:'node' + (d.name === selected ? ' selected' : ''), 'data-name':d.name,
+                       transform:`translate(${p.x},${p.y})`, tabindex:0, role:'button',
+                       'aria-label':label(d)}, map);
+    el('circle', {r:30, class:'halo'}, g);
+    icon(g, d.kind);
+    const side = d.kind === 'router' || d.kind === 'switch';
+    if (side) el('rect', {x:0, y:-24, width:112, height:30, fill:'transparent'}, g);
+    el('text', side ? {x:36, y:-6, class:'side'} : {y:36}, g).textContent = label(d);
+    if (d.ip) el('text', {y:51, class:'ip'}, g).textContent = d.ip;
+    g.addEventListener('click', () => show(d.name));
+    g.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); show(d.name); } });
+  }
+  el('g', {id:'packets'}, map);
+  $('repair').hidden = !down.size;
+}
+
+function fillSelects() {
+  const ends = net.devices.filter(d => ['pc','printer','server'].includes(d.kind));
+  for (const id of ['src', 'dst']) {
+    const sel = $(id), keep = sel.value;
+    sel.innerHTML = Object.entries(net.vlans).map(([vlan, info]) => {
+      const options = ends.filter(d => String(d.vlan) === vlan)
+        .map(d => `<option value="${esc(d.name)}">${esc(d.name)} (${esc(d.ip)})</option>`).join('');
+      return options && `<optgroup label="${esc(info.name)} · VLAN ${vlan}">${options}</optgroup>`;
+    }).join('');
+    sel.value = keep || (id === 'src' ? 'PC1' : 'PC3');
+  }
+}
+
+const table = (heads, rows) => `<table><tr>${heads.map(h => `<th>${h}</th>`).join('')}</tr>` +
+  rows.map(r => `<tr>${r.map(c => `<td>${c}</td>`).join('')}</tr>`).join('') + '</table>';
+
+async function show(name) {
+  selected = name;
+  document.querySelectorAll('.node').forEach(n => n.classList.toggle('selected', n.dataset.name === name));
+  const d = await api(`/api/device?name=${encodeURIComponent(name)}&down=${[...down].join(',')}`);
+  if (selected !== name) return;
+  let html = `<h2>${esc(d.hostname)}</h2><div class="muted">${esc(d.kind)} · ${esc(d.model)}` +
+             (d.hostname !== d.name ? ` · ${esc(d.name)} in Packet Tracer` : '') + '</div>';
+  const cables = '<h3>Cables</h3>' + table(['Port', 'Connected to', 'Their port'],
+      d.cables.map(c => [esc(c.port), esc(c.to) + (c.down ? ' <span class="bad">(cut)</span>' : ''), esc(c.to_port)]));
+  if (d.kind === 'router') {
+    html += '<h3>Interfaces</h3>' + table(['Interface', 'IP address', 'Mask', 'Access list'],
+      d.interfaces.map(i => [esc(i.name), esc(i.ip), esc(i.mask),
+                             esc(i.acl_out ? i.acl_out + ' out' : i.acl_in ? i.acl_in + ' in' : '–')]));
+    html += '<h3>Routing table</h3>' + table(['', 'Network', 'Cost', 'Via'],
+      d.routes.map(r => [r.code, esc(r.network), esc(r.cost),
+                         r.via.map(v => esc((v.next_hop ? v.next_hop + ', ' : '') + v.port)).join('<br>')]));
+    html += '<h3>DHCP pools</h3>' + table(['Pool', 'Network', 'Gateway', 'DNS'],
+      d.dhcp_pools.map(p => [esc(p.name), esc(p.network), esc(p['default-router']), esc(p['dns-server'])]));
+    for (const [acl, lines] of Object.entries(d.acls))
+      html += `<h3>Access list ${esc(acl)}</h3><pre>${esc(lines.join('\n'))}</pre>`;
+    html += cables;
+  } else if (d.kind === 'switch') {
+    html += '<h3>Connected ports</h3>' + table(['Port', 'Mode', 'VLAN', 'Port security'],
+      d.ports.map(p => [esc(p.name), esc(p.mode), esc(p.vlan ?? 'all'),
+                        p.port_security ? 'On' + (p.sticky_mac ? '<br>' + esc(p.sticky_mac) : '') : 'Off']));
+    html += `<div class="muted">${d.unused_shutdown} unused ports are shut down.</div>` + cables;
+  } else {
+    const rows = [['MAC address', esc(d.mac)], ['VLAN', esc(d.vlan) + ' ' + esc(d.vlan_name ?? '')]];
+    if (d.kind !== 'ap') rows.unshift(['IP address', esc(d.ip) + (d.dhcp ? ' (DHCP)' : ' (static)')],
+      ['Subnet mask', esc(d.mask)], ['Default gateway', esc(d.gateway)], ['DNS server', esc(d.dns)]);
+    html += table(['Setting', 'Value'], rows) + cables;
+    if (d.kind !== 'ap') html += `<div class="row" style="margin-top:10px">
+        <button data-use="src">Use as source</button><button data-use="dst">Use as destination</button></div>`;
+    if (d.dhcp) html += `<h3>Address shown by ipconfig</h3>
+      <div class="muted">DHCP leases are not saved in the project file. Type the real one if it differs.</div>
+      <div class="row" style="margin-top:6px"><input id="ip" value="${esc(d.ip)}" aria-label="IP address" style="flex:1;min-width:0">
+        <button id="saveip">Save</button></div><div id="iperr" class="bad" aria-live="polite"></div>`;
+  }
+  if (d.config) html += `<details><summary>Running configuration</summary><pre>${esc(d.config.join('\n'))}</pre></details>`;
+  $('details').innerHTML = html;
+  $('details').querySelectorAll('[data-use]').forEach(b => b.onclick = () => { $(b.dataset.use).value = d.name; });
+  if ($('saveip')) $('saveip').onclick = async () => {
+    try {
+      await api('/api/address', {name:d.name, ip:$('ip').value});
+      await load(); show(d.name);
+    } catch (e) { $('iperr').textContent = e.message; }
+  };
+}
+
+function clearRun() {
+  run++;
+  $('result').textContent = '';
+  $('steps').textContent = '';
+  document.querySelectorAll('.cable.path').forEach(c => c.classList.remove('path'));
+  if ($('packets')) $('packets').textContent = '';
+}
+
+function move(dot, cable, forward, ms) {
+  return new Promise(done => {
+    const total = cable.getTotalLength();
+    const at = t => {
+      const p = cable.getPointAtLength(total * (forward ? t : 1 - t));
+      dot.setAttribute('transform', `translate(${p.x},${p.y})`);
+    };
+    if (document.hidden || matchMedia('(prefers-reduced-motion: reduce)').matches) { at(1); return done(); }
+    const start = performance.now();
+    const step = now => {
+      const t = Math.min(1, (now - start) / ms);
+      at(t);
+      t < 1 ? requestAnimationFrame(step) : done();
+    };
+    requestAnimationFrame(step);
+  });
+}
+
+async function play(trace, color, kind, mine) {
+  if (!trace) return;
+  const dot = el('g', {}, $('packets'));
+  el('rect', {x:-14, y:-10, width:28, height:20, rx:3, fill:color, stroke:'#fff', 'stroke-width':2}, dot);
+  el('path', {d:'M-12-8L0 2 12-8', fill:'none', stroke:'#fff', 'stroke-width':2}, dot);
+  let previous = byName[trace.hops[0].device];
+  dot.setAttribute('transform', `translate(${previous.px},${previous.py})`);
+  for (const hop of trace.hops) {
+    if (mine !== run) return;
+    const here = byName[hop.device];
+    if (hop.link !== null) {
+      const cable = $('cable' + hop.link);
+      cable.classList.add('path');
+      cable.parentNode.insertBefore(cable, cable.parentNode.querySelector('.hit'));
+      await move(dot, cable, cable.dataset.from === previous.name, 600);
+    }
+    if (mine !== run) return;
+    const li = document.createElement('li');
+    li.textContent = hop.note;
+    if (kind === 'reply') li.className = 'reply';
+    $('steps').appendChild(li);
+    previous = here;
+  }
+  if (!trace.ok) {
+    const li = document.createElement('li');
+    li.className = 'fail';
+    li.textContent = trace.reason;
+    $('steps').appendChild(li);
+    el('path', {d:'M-16-16L16 16M16-16L-16 16', stroke:'var(--bad)', 'stroke-width':7,
+                transform:`translate(${previous.px},${previous.py})`}, $('packets'));
+  }
+  dot.remove();
+}
+
+function showError(text) {
+  $('result').textContent = text;
+  $('result').className = 'bad';
+}
+
+$('send').onclick = async () => {
+  clearRun();
+  const mine = run;
+  if (!$('src').value || !$('dst').value) return showError('Choose a source and a destination first.');
+  $('result').textContent = 'Sending…';
+  $('result').className = '';
+  let r;
+  try {
+    r = await api('/api/ping', {src:$('src').value, dst:$('dst').value, down:[...down]});
+  } catch (e) {
+    if (mine === run) showError('Could not send the message: ' + e.message + '. Is the server still running?');
+    return;
+  }
+  if (mine !== run) return;
+  await play(r.request, '#1769aa', 'request', mine);
+  await play(r.reply, '#1a7f45', 'reply', mine);
+  if (mine !== run) return;
+  $('result').textContent = (r.ok ? 'Success: ' : 'Failed: ') + r.summary;
+  $('result').className = r.ok ? 'ok' : 'bad';
+};
+$('repair').onclick = () => { down.clear(); clearRun(); draw(); if (selected) show(selected); };
+
+async function load() {
+  net = await api('/api/network');
+  $('file').textContent = `Values read from ${net.file}`;
+  clearRun(); draw(); fillSelects();
+}
+load().catch(e => { $('file').textContent = 'Could not read the project file: ' + e.message; });
+</script>
+</body>
+</html>

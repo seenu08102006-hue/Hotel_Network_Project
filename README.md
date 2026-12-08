@@ -1,18 +1,39 @@
-# Hotel Network Project (Cisco Packet Tracer)
+# Hotel Network Simulator
 
-A three-floor hotel network designed and simulated in Cisco Packet Tracer 9.0.
+A web UI for the hotel network, built from the Cisco Packet Tracer project file.
+Click a device to see its values, send a message between two devices, and cut a
+cable to watch the routing change.
 
-## Contents
-- `hotel_network_improved.pkt`: the Packet Tracer project file.
-- `Hotel_Network_Project_Report.docx`: the project report, starting from the cover page.
+## Run
 
-## Network summary
-- Three floors, each with a Cisco 2911 router and a Catalyst 2960 switch.
-- Routers joined in a triangle with serial links (10.10.10.0/30, 10.10.10.4/30, 10.10.10.8/30).
-- Nine VLANs: IT 10, Admin 20, Sales 30, HR 40, Finance 50, Logistics 60, Store 70, Reception 80, Servers 90.
-- Router-on-a-stick inter-VLAN routing, DHCP with DNS, and single-area OSPF.
-- DNS server (192.168.9.10) and web server (192.168.9.11) on the servers VLAN.
-- Extended ACLs protect Finance and HR, port security on access ports, SSH version 2 on routers.
+    pip install -r requirements.txt
 
-## Opening the project
-Open `hotel_network_improved.pkt` in Cisco Packet Tracer 9.0 or later.
+Then open `run.py` in VS Code and press the Run button. It starts the server and
+opens the website in Chrome. To start it without opening a browser:
+
+    python server.py
+
+and open http://127.0.0.1:8765
+
+To read another project file: `python server.py "path\to\file.pkt"`.
+After saving in Packet Tracer, refresh the page to pick up the changes.
+
+## Files
+
+- `server.py`: the local web server.
+- `ui/index.html`: the page.
+- `simulator.py`: switching, routing (connected and OSPF) and access-list checks.
+- `network_model.py`: reads devices, addresses, VLANs, links and configurations.
+- `decoder.py`: opens the `.pkt` file.
+- `main.py`: command line version.
+- `tests.py`: checks against results seen in Packet Tracer.
+- `data/`: the project file.
+
+## Limits
+
+- This is a model, not an emulator. It has no ARP, spanning tree, timing or IOS commands.
+- PC and printer addresses come from DHCP and are not saved in the project file. The UI
+  shows the first free address after the excluded range. If `ipconfig` shows something
+  else, click the device and type the real address.
+- Port-security violations are not simulated.
+- Stored passwords are hidden in the UI, but the `.pkt` file itself still contains them.
